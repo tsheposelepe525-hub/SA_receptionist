@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Slick Studio AI | Automated Client Outreach Admin</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; }
+    header { background: #1e293b; border-bottom: 1px solid #334155; padding: 18px 24px; }
+    .container { max-width: 960px; margin: 24px auto; padding: 0 16px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 22px; margin-bottom: 20px; }
+    input { width: 100%; box-sizing: border-box; background: #0f172a; color: #fff; border: 1px solid #475569; border-radius: 8px; padding: 10px 12px; font-size: 14px; margin-top: 4px; margin-bottom: 12px; }
+    button { background: #10b981; color: #064e3b; font-weight: 800; border: none; border-radius: 8px; padding: 12px 18px; font-size: 14px; cursor: pointer; }
+    button.secondary { background: #3b82f6; color: #fff; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+    th, td { text-align: left; padding: 9px; border-bottom: 1px solid #334155; }
+    th { color: #94a3b8; font-size: 11px; text-transform: uppercase; }
+    .badge { background: #065f46; color: #6ee7b7; padding: 3px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <header>
+    <div style="max-width:960px; margin:0 auto; display:flex; justify-content:space-between; align-items:center;">
+      <h1 style="margin:0; font-size:20px; color:#34d399;">Slick Studio AI — Auto-Outreach &amp; Sales Engine</h1>
+      <span class="badge">ADMIN PORTAL</span>
+    </div>
+  </header>
+
+  <div class="container">
+    {% if not authenticated %}
+    <div class="card" style="max-width:400px; margin:40px auto; text-align:center;">
+      <h2 style="margin-top:0;">Admin Login</h2>
+      <form method="get" action="/admin">
+        <input type="password" name="key" placeholder="Enter ADMIN_SECRET" required />
+        <button type="submit" style="width:100%;">Access Control Panel</button>
+      </form>
+    </div>
+    {% else %}
+    <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
+      <div class="card">
+        <h3 style="margin-top:0; color:#34d399;">1. Auto-Find Businesses &amp; Send Proposals</h3>
+        <p style="font-size:13px; color:#94a3b8;">Finds real local businesses, builds a live AI receptionist demo for each one, and emails them their proposal automatically.</p>
+        <form id="outreachForm">
+          <label style="font-size:12px; color:#cbd5e1;">Target Niche / Category</label>
+          <input type="text" id="targetCat" placeholder="e.g. Plumbers, Hair Salons, Driving Schools" required />
+          <label style="font-size:12px; color:#cbd5e1;">Target City / Suburb</label>
+          <input type="text" id="targetCity" placeholder="e.g. Johannesburg South, Pretoria, Sandton" required />
+          <label style="font-size:12px; color:#cbd5e1;">Max Businesses to Pitch Now</label>
+          <input type="number" id="targetLimit" value="5" min="1" max="15" required />
+          <button type="submit" id="pitchBtn" style="width:100%;">Find &amp; Pitch Businesses Automatically</button>
+          <p id="pitchStatus" style="font-size:13px; color:#34d399; margin-top:10px;"></p>
+        </form>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0; color:#60a5fa;">2. AI Auto-Reply to Business Replies</h3>
+        <p style="font-size:13px; color:#94a3b8;">Scans your inbox for replies from pitched businesses, answers their questions via Gemini AI, and sends their R100 activation link.</p>
+        <button type="button" id="replyBtn" class="secondary" onclick="runInboxReply()" style="width:100%; margin-top:20px;">Check Inbox &amp; Auto-Reply Now</button>
+        <p id="replyStatus" style="font-size:13px; color:#60a5fa; margin-top:10px;"></p>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0; color:#34d399;">Outreach Pipeline ({{ prospects | length }} Businesses Pitched)</h3>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Business</th>
+              <th>Email</th>
+              <th>City</th>
+              <th>Status</th>
+              <th>Pre-Built Demo</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for p in prospects %}
+            <tr>
+              <td><strong>{{ p.business_name }}</strong></td>
+              <td>{{ p.contact_email }}</td>
+              <td>{{ p.city }}</td>
+              <td><span class="badge">{{ p.outreach_status }}</span></td>
+              <td><a href="/b/{{ p.demo_slug }}?demo=1" target="_blank" style="color:#34d399;">View Demo ↗</a></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+
+  <script>
+    const ADMIN_KEY = "{{ key }}";
+    const outreachForm = document.getElementById("outreachForm");
+    if (outreachForm) {
+      outreachForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById("pitchBtn");
+        const status = document.getElementById("pitchStatus");
+        btn.disabled = true;
+        status.textContent = "Searching businesses, building demos & sending emails...";
+        try {
+          const res = await fetch("/api/admin/run-outreach", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              admin_secret: ADMIN_KEY,
+              category: document.getElementById("targetCat").value,
+              city: document.getElementById("targetCity").value,
+              limit: parseInt(document.getElementById("targetLimit").value, 10),
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || "Outreach failed");
+          status.textContent = `✅ Done! Pitched ${data.pitched} businesses. Reloading...`;
+          setTimeout(() => window.location.reload(), 1500);
+        } catch (err) {
+          status.textContent = "❌ " + err.message;
+          btn.disabled = false;
+        }
+      });
+    }
+
+    async function runInboxReply() {
+      const btn = document.getElementById("replyBtn");
+      const status = document.getElementById("replyStatus");
+      btn.disabled = true;
+      status.textContent = "Checking inbox & replying with AI...";
+      try {
+        const res = await fetch("/api/admin/auto-reply-inbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ admin_secret: ADMIN_KEY }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Inbox check failed");
+        status.textContent = `✅ Sent ${data.replied} AI replies!`;
+      } catch (err) {
+        status.textContent = "❌ " + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>
