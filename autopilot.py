@@ -1,4 +1,10 @@
-import os, re, json, asyncio, smtplib, imaplib, email as py_email
+import os
+import re
+import json
+import asyncio
+import smtplib
+import imaplib
+import email as py_email
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from datetime import datetime, timezone
@@ -59,7 +65,13 @@ def notify_owner(title: str, details_html: str):
     if not OWNER_REPORT_EMAIL:
         return
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    html = f"<div style='font-family:sans-serif;max-width:600px;border:1px solid #cbd5e1;border-radius:10px;padding:18px;'><h2 style='margin-top:0;color:#047857;'>Slick Studio AI — Activity Update</h2><p style='font-size:12px;color:#64748b;'>{ts}</p><h3>{title}</h3><div>{details_html}</div><hr/><p style='font-size:12px;'>Admin: <a href='{APP_BASE_URL}/admin?key={ADMIN_SECRET}'>{APP_BASE_URL}/admin</a></p></div>"
+    html = (
+        f"<div style='font-family:sans-serif;max-width:600px;border:1px solid #cbd5e1;border-radius:10px;padding:18px;'>"
+        f"<h2 style='margin-top:0;color:#047857;'>Slick Studio AI — Activity Update</h2>"
+        f"<p style='font-size:12px;color:#64748b;'>{ts}</p><h3>{title}</h3>"
+        f"<div>{details_html}</div>"
+        f"<hr/><p style='font-size:12px;'>Admin: <a href='{APP_BASE_URL}/admin?key={ADMIN_SECRET}'>{APP_BASE_URL}/admin</a></p></div>"
+    )
     send_email_sync(OWNER_REPORT_EMAIL, f"[AI Receptionist Report] {title}", html)
 
 async def execute_outreach_batch(category: str, city: str, limit: int = 5) -> dict:
@@ -67,9 +79,16 @@ async def execute_outreach_batch(category: str, city: str, limit: int = 5) -> di
         return {"pitched": 0}
     query = f'"{category}" "{city}" "@gmail.com" OR "@co.za" contact'
     async with httpx.AsyncClient(timeout=20.0) as client:
-        s_res = await client.post("https://serper.dev", headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"}, json={"q": query, "gl": "za", "num": 15})
+        s_res = await client.post(
+            "https://serper.dev",
+            headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"},
+            json={"q": query, "gl": "za", "num": 15},
+        )
         organic = s_res.json().get("organic", [])
-    extract_prompt = f"Extract real South African businesses in {city} ({category}) with a valid public email from:\n{json.dumps(organic)}\nReturn ONLY a JSON list of up to {limit} items: [{{\"business_name\":\"...\",\"contact_email\":\"...\",\"website_url\":\"...\",\"sample_services\":\"3 services with ZAR estimates\"}}]"
+    extract_prompt = (
+        f"Extract real South African businesses in {city} ({category}) with a valid public email from:\n{json.dumps(organic)}\n"
+        f'Return ONLY a JSON list of up to {limit} items: [{{"business_name":"...","contact_email":"...","website_url":"...","sample_services":"3 services with ZAR estimates"}}]'
+    )
     ai_extract = gemini_client.models.generate_content(model="gemini-2.5-flash", contents=extract_prompt)
     found = json.loads(clean_json(ai_extract.text))
     pitched = []
@@ -81,11 +100,39 @@ async def execute_outreach_batch(category: str, city: str, limit: int = 5) -> di
             continue
         slug = make_slug(biz["business_name"])
         demo_link = f"{APP_BASE_URL}/b/{slug}?demo=1"
-        supabase.table("receptionist_businesses").insert({"slug": slug, "owner_email": email_addr, "access_pin": "1234", "business_name": biz["business_name"], "category": category, "city": city, "whatsapp_number": "+27000000000", "operating_hours": "Mon-Fri 08:00-17:00, Sat 08:00-13:00", "services_and_prices": biz.get("sample_services", f"Standard {category} Service"), "subscription_status": "demo"}).execute()
+        supabase.table("receptionist_businesses").insert({
+            "slug": slug,
+            "owner_email": email_addr,
+            "access_pin": "1234",
+            "business_name": biz["business_name"],
+            "category": category,
+            "city": city,
+            "whatsapp_number": "+27000000000",
+            "operating_hours": "Mon-Fri 08:00-17:00, Sat 08:00-13:00",
+            "services_and_prices": biz.get("sample_services", f"Standard {category} Service"),
+            "subscription_status": "demo",
+        }).execute()
         subj = f"Quick question about {biz['business_name']} bookings"
-        body = f"<p>Hi {biz['business_name']} team,</p><p>I'm Thabang, a local developer in Johannesburg. I built a working 24/7 AI receptionist preview for {biz['business_name']} so you can capture bookings and price questions automatically after hours.</p><p>Test how it chats with your customers here:<br><a href='{demo_link}'>{demo_link}</a></p><p>Would you like me to customize it with your exact price list and WhatsApp number?</p><p>Kind regards,<br>Thabang<br>Slick Studio AI</p><p style='font-size:11px;color:#64748b;'>Sent to your publicly listed business contact under POPIA. Reply STOP to opt out.</p>"
+        body = (
+            f"<p>Hi {biz['business_name']} team,</p>"
+            f"<p>I'm Thabang, a local developer in Johannesburg. I built a working 24/7 AI receptionist preview for {biz['business_name']} so you can capture bookings and price questions automatically after hours.</p>"
+            f"<p>Test how it chats with your customers here:<br><a href='{demo_link}'>{demo_link}</a></p>"
+            f"<p>Would you like me to customize it with your exact price list and WhatsApp number?</p>"
+            f"<p>Kind regards,<br>Thabang<br>Slick Studio AI</p>"
+            f"<p style='font-size:11px;color:#64748b;'>Sent to your publicly listed business contact under POPIA. Reply STOP to opt out.</p>"
+        )
         sent = send_email_sync(email_addr, subj, body)
-        supabase.table("outreach_prospects").insert({"business_name": biz["business_name"], "category": category, "city": city, "contact_email": email_addr, "website_url": biz.get("website_url", ""), "demo_slug": slug, "outreach_status": "sent" if sent else "queued_dry_run", "last_email_subject": subj, "last_contacted_at": datetime.now(timezone.utc).isoformat()}).execute()
+        supabase.table("outreach_prospects").insert({
+            "business_name": biz["business_name"],
+            "category": category,
+            "city": city,
+            "contact_email": email_addr,
+            "website_url": biz.get("website_url", ""),
+            "demo_slug": slug,
+            "outreach_status": "sent" if sent else "queued_dry_run",
+            "last_email_subject": subj,
+            "last_contacted_at": datetime.now(timezone.utc).isoformat(),
+        }).execute()
         pitched.append(f"<li><strong>{biz['business_name']}</strong> ({email_addr}) — <a href='{demo_link}'>Demo</a></li>")
         if sent:
             await asyncio.sleep(25)
@@ -124,7 +171,11 @@ def check_inbox_and_auto_reply() -> dict:
                 logs.append(f"<p><strong>{p['business_name']}</strong> ({sender}) opted out. Marked unsubscribed.</p>")
                 continue
             act_link = f"{APP_BASE_URL}/?slug={p['demo_slug']}"
-            prompt = f"You are Thabang from Slick Studio AI in Johannesburg. {p['business_name']} replied: '{body_text[:1000]}'. Offer: R100 first month, then R250/mo via Paystack (cancel anytime). Activation link: {act_link}. Write a warm HTML email reply."
+            prompt = (
+                f"You are Thabang from Slick Studio AI in Johannesburg. {p['business_name']} replied: '{body_text[:1000]}'. "
+                f"Offer: R100 first month, then R250/mo via Paystack (cancel anytime). Activation link: {act_link}. "
+                "Write a warm HTML email reply."
+            )
             ai_reply = gemini_client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
             send_email_sync(sender, f"Re: {subject}", ai_reply.text)
             supabase.table("outreach_prospects").update({"outreach_status": "replied"}).eq("id", p["id"]).execute()
@@ -145,8 +196,3 @@ async def autopilot_worker():
             check_inbox_and_auto_reply()
             if targets:
                 cat, city = targets[idx % len(targets)].split("|", 1)
-                await execute_outreach_batch(cat.strip(), city.strip(), limit=5)
-                idx += 1
-        except Exception as e:
-            print(f"Autopilot error: {e}")
-        await asyncio.sleep(4 * 3600)
