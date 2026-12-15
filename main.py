@@ -20,7 +20,6 @@ load_dotenv()
 app = FastAPI(title="AI Receptionist SA")
 templates = Jinja2Templates(directory="templates")
 
-# Core Config
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
@@ -28,9 +27,8 @@ PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
 PAYSTACK_PUBLIC_KEY = os.getenv("PAYSTACK_PUBLIC_KEY", "").strip()
 PAYSTACK_PLAN_CODE = os.getenv("PAYSTACK_PLAN_CODE", "").strip()
 
-# Automated Outreach & Admin Config
 APP_BASE_URL = os.getenv("APP_BASE_URL", "https://onrender.com").rstrip("/")
-ADMIN_SECRET = os.getenv("ADMIN_SECRET", "admin1234").strip()
+ADMIN_SECRET = os.getenv("ADMIN_SECRET", "Slick2026").strip()
 SMTP_EMAIL = os.getenv("SMTP_EMAIL", "").strip()
 SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD", "").strip()
 SERPER_API_KEY = os.getenv("SERPER_API_KEY", "").strip()
@@ -129,7 +127,6 @@ async def landing(request: Request, slug: str = ""):
 async def create_business(payload: BusinessSignup):
     if not supabase:
         raise HTTPException(status_code=500, detail="Supabase is not configured on the server.")
-
     if payload.existing_slug:
         supabase.table("receptionist_businesses").update({
             "owner_email": payload.owner_email.strip(),
@@ -156,7 +153,6 @@ async def create_business(payload: BusinessSignup):
         "services_and_prices": payload.services_and_prices.strip(),
         "subscription_status": "pending",
     }
-
     res = supabase.table("receptionist_businesses").insert(record).execute()
     if not res.data:
         raise HTTPException(status_code=500, detail="Failed to save business profile.")
@@ -166,7 +162,6 @@ async def create_business(payload: BusinessSignup):
 async def activate_subscription(payload: VerifySubscriptionRequest):
     if not supabase:
         raise HTTPException(status_code=500, detail="Supabase not configured.")
-
     if not PAYSTACK_SECRET_KEY or payload.reference.startswith("DEMO_"):
         supabase.table("receptionist_businesses").update({
             "subscription_status": "active",
@@ -174,11 +169,10 @@ async def activate_subscription(payload: VerifySubscriptionRequest):
         }).eq("slug", payload.slug).execute()
         return JSONResponse(content={"status": "active", "slug": payload.slug})
 
-    verify_url = f"https://paystack.co{payload.reference}"
+    verify_base = "https://paystack.co"
     headers = {"Authorization": f"Bearer {PAYSTACK_SECRET_KEY}", "Content-Type": "application/json"}
-
     async with httpx.AsyncClient(timeout=15.0) as client:
-        res = await client.get(verify_url, headers=headers)
+        res = await client.get(verify_base + payload.reference, headers=headers)
         result = res.json()
 
     if res.status_code != 200 or not result.get("status"):
@@ -208,30 +202,25 @@ async def activate_subscription(payload: VerifySubscriptionRequest):
         "subscription_status": "active",
         "paystack_reference": payload.reference,
     }).eq("slug", payload.slug).execute()
-
     return JSONResponse(content={"status": "active", "slug": payload.slug})
 
 @app.get("/b/{slug}", response_class=HTMLResponse)
 async def public_receptionist(request: Request, slug: str, demo: int = 0):
     if not supabase:
         raise HTTPException(status_code=500, detail="Database not connected.")
-
     res = supabase.table("receptionist_businesses").select("*").eq("slug", slug).execute()
     if not res.data:
         raise HTTPException(status_code=404, detail="Business receptionist not found.")
-
-    biz = res.data[0]
     return templates.TemplateResponse(
         request=request,
         name="receptionist.html",
-        context={"biz": biz, "is_demo": bool(demo)},
+        context={"biz": res.data[0], "is_demo": bool(demo)},
     )
 
 @app.post("/api/chat")
 async def chat_with_receptionist(payload: ChatRequest):
     if not supabase:
         raise HTTPException(status_code=500, detail="Database not connected.")
-
     res = supabase.table("receptionist_businesses").select("*").eq("slug", payload.slug).execute()
     if not res.data:
         raise HTTPException(status_code=404, detail="Business not found.")
@@ -243,13 +232,10 @@ async def chat_with_receptionist(payload: ChatRequest):
             "lead_captured": False,
         })
 
-    system_prompt = f"""
-    You are the friendly, professional 24/7 AI Receptionist for {biz['business_name']} ({biz['category']}) in {biz['city']}.
-    Operating Hours: {biz['operating_hours']}
-    Services & Prices:
-    {biz['services_and_prices']}
-
-    Goals:
-    1. Answer customer questions politely and concisely using ONLY the business details above.
-    2. Collect: Customer Name, Phone/WhatsApp Number, Service Needed, and Preferred Day/Time to book an appointment.
-
+    system_prompt = (
+        f"You are the friendly 24/7 AI Receptionist for {biz['business_name']} ({biz['category']}) in {biz['city']}.\n"
+        f"Hours: {biz['operating_hours']}\nServices & Prices:\n{biz['services_and_prices']}\n"
+        "Answer questions accurately using ONLY the info above. Collect Customer Name, Phone Number, Service Needed, and Preferred Time. "
+        'When all 4 are collected, set "lead_captured": true. Return ONLY valid JSON: '
+        '{"reply": "...", "lead_captured": false, "lead": {"customer_name": "", "customer_phone": "", "service_requested": "", "preferred_time": ""}}'
+    )
