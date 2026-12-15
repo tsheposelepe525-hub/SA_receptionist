@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ biz.business_name }} | Owner Dashboard</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; }
+    header { background: #1e293b; border-bottom: 1px solid #334155; padding: 18px 24px; }
+    .container { max-width: 860px; margin: 24px auto; padding: 0 16px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 22px; margin-bottom: 20px; }
+    input, textarea { width: 100%; box-sizing: border-box; background: #0f172a; color: #fff; border: 1px solid #475569; border-radius: 8px; padding: 10px 12px; font-size: 15px; margin-top: 4px; margin-bottom: 12px; }
+    button { background: #10b981; color: #064e3b; font-weight: 800; border: none; border-radius: 8px; padding: 11px 18px; font-size: 14px; cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+    th, td { text-align: left; padding: 10px; border-bottom: 1px solid #334155; }
+    th { color: #94a3b8; font-size: 12px; text-transform: uppercase; }
+    .pill { background: #065f46; color: #6ee7b7; padding: 3px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <header>
+    <div style="max-width:860px; margin:0 auto; display:flex; justify-content:space-between; align-items:center;">
+      <div>
+        <h1 style="margin:0; font-size:20px; color:#34d399;">{{ biz.business_name }} — Owner Dashboard</h1>
+        <p style="margin:2px 0 0 0; font-size:12px; color:#94a3b8;">Status: <span class="pill">{{ biz.subscription_status | upper }}</span></p>
+      </div>
+      <a href="/b/{{ biz.slug }}" target="_blank" style="background:#334155; color:#fff; text-decoration:none; padding:8px 14px; border-radius:8px; font-size:13px; font-weight:700;">Open Live Receptionist ↗</a>
+    </div>
+  </header>
+
+  <div class="container">
+    {% if not authenticated %}
+    <div class="card" style="max-width:420px; margin:40px auto; text-align:center;">
+      <h2 style="margin-top:0;">Enter Owner PIN</h2>
+      <p style="color:#94a3b8; font-size:14px;">Enter the PIN you created when registering {{ biz.business_name }}.</p>
+      <form method="get" action="/dashboard/{{ biz.slug }}">
+        <input type="password" name="pin" placeholder="Enter your PIN" required style="text-align:center; font-size:18px;" />
+        <button type="submit" style="width:100%;">Unlock Dashboard</button>
+      </form>
+    </div>
+    {% else %}
+    <div class="card">
+      <h3 style="margin-top:0; color:#34d399;">1. Share Your 24/7 AI Receptionist Link</h3>
+      <p style="font-size:14px; color:#cbd5e1;">Put this link on your WhatsApp Business profile, Instagram bio, Facebook page, or website:</p>
+      <div style="display:flex; gap:8px;">
+        <input type="text" id="publicLink" readonly value="" />
+        <button type="button" onclick="copyLink()" id="copyBtn" style="white-space:nowrap;">Copy Link</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0; color:#34d399;">2. Captured Customer Leads &amp; Bookings ({{ leads | length }})</h3>
+      {% if leads %}
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Customer</th>
+              <th>Phone / WhatsApp</th>
+              <th>Service Needed</th>
+              <th>Preferred Time</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for lead in leads %}
+            <tr>
+              <td><strong>{{ lead.customer_name }}</strong></td>
+              <td>{{ lead.customer_phone }}</td>
+              <td>{{ lead.service_requested }}</td>
+              <td>{{ lead.preferred_time }}</td>
+              <td>
+                <a href="https://wa.me{{ lead.customer_phone | replace(' ', '') | replace('+', '') }}" target="_blank" style="background:#10b981; color:#064e3b; text-decoration:none; padding:5px 10px; border-radius:6px; font-weight:700; font-size:12px;">WhatsApp</a>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p style="color:#94a3b8; font-size:14px;">No leads captured yet. Share your link above—whenever a customer chats and leaves their details, they appear right here!</p>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0; color:#34d399;">3. Update Your Services, Prices &amp; Hours</h3>
+      <form id="updateForm">
+        <label style="font-size:13px; color:#cbd5e1;">WhatsApp Number</label>
+        <input type="text" id="waNum" value="{{ biz.whatsapp_number }}" required />
+        <label style="font-size:13px; color:#cbd5e1;">Operating Hours</label>
+        <input type="text" id="hours" value="{{ biz.operating_hours }}" required />
+        <label style="font-size:13px; color:#cbd5e1;">Services &amp; Prices</label>
+        <textarea id="services" rows="4" required>{{ biz.services_and_prices }}</textarea>
+        <button type="submit" id="saveBtn">Save Updates</button>
+        <span id="saveStatus" style="margin-left:10px; font-size:13px; color:#34d399;"></span>
+      </form>
+    </div>
+    {% endif %}
+  </div>
+
+  <script>
+    const linkInput = document.getElementById("publicLink");
+    if (linkInput) {
+      linkInput.value = window.location.origin + "/b/{{ biz.slug }}";
+    }
+    function copyLink() {
+      navigator.clipboard.writeText(linkInput.value);
+      document.getElementById("copyBtn").textContent = "Copied!";
+    }
+    const updateForm = document.getElementById("updateForm");
+    if (updateForm) {
+      updateForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const status = document.getElementById("saveStatus");
+        status.textContent = "Saving...";
+        const res = await fetch("/api/update-business", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            slug: "{{ biz.slug }}",
+            access_pin: "{{ pin }}",
+            whatsapp_number: document.getElementById("waNum").value,
+            operating_hours: document.getElementById("hours").value,
+            services_and_prices: document.getElementById("services").value,
+          }),
+        });
+        status.textContent = res.ok ? "✅ AI updated immediately!" : "❌ Failed to save.";
+      });
+    }
+  </script>
+</body>
+</html>
