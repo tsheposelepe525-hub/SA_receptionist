@@ -180,7 +180,7 @@ def check_inbox_and_auto_reply() -> dict:
             send_email_sync(sender, f"Re: {subject}", ai_reply.text)
             supabase.table("outreach_prospects").update({"outreach_status": "replied"}).eq("id", p["id"]).execute()
             logs.append(f"<p><strong>{p['business_name']}</strong> ({sender})<br><em>Feedback:</em> \"{body_text[:250].strip()}\"<br><em>AI replied automatically.</em></p>")
-        mail.logout()
+        
     except Exception as e:
         print(f"Inbox sync warning: {e}")
     if logs:
@@ -196,3 +196,9 @@ async def autopilot_worker():
             check_inbox_and_auto_reply()
             if targets:
                 cat, city = targets[idx % len(targets)].split("|", 1)
+                await execute_outreach_batch(cat.strip(), city.strip(), limit=5)
+                idx += 1
+        except Exception as e:
+            print(f"Autopilot error: {e}")
+        await asyncio.sleep(4 * 3600)
+
