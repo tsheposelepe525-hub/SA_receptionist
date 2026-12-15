@@ -179,3 +179,42 @@ async def chat_with_receptionist(payload: ChatRequest):
 @app.get("/dashboard/{slug}", response_class=HTMLResponse)
 async def owner_dashboard(request: Request, slug: str, pin: str = ""):
     if not supabase:
+        raise HTTPException(status_code=500, detail="Database not connected.")
+    res = supabase.table("receptionist_businesses").select("*").eq("slug", slug).execute()
+    if not res.data:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    biz = res.data[0]
+    auth = (pin == biz["access_pin"])
+    leads = supabase.table("receptionist_leads").select("*").eq("business_slug", slug).order("created_at", desc=True).execute().data if auth else []
+    return templates.TemplateResponse(request=request, name="dashboard.html", context={"biz": biz, "authenticated": auth, "leads": leads or [], "pin": pin})
+
+@app.post("/api/update-business")
+async def update_business(payload: UpdateBusinessRequest):
+    if not supabase:
+        raise HTTPException(status_code=500, detail="Database not connected.")
+    res = supabase.table("receptionist_businesses").select("access_pin").eq("slug", payload.slug).execute()
+    if not res.data or res.data[0]["access_pin"] != payload.access_pin:
+        raise HTTPException(status_code=403, detail="Invalid PIN.")
+    supabase.table("receptionist_businesses").update({"operating_hours": payload.operating_hours.strip(), "services_and_prices": payload.services_and_prices.strip(), "whatsapp_number": payload.whatsapp_number.strip()}).eq("slug", payload.slug).execute()
+    return JSONResponse(content={"status": "updated"})
+
+@app.get("/admin", response_class=HTMLResponse)
+async def admin_portal(request: Request, key: str = ""):
+    auth = (key == ADMIN_SECRET)
+    prospects = supabase.table("outreach_prospects").select("*").order("created_at", desc=True).limit(50).execute().data if (auth and supabase) else []
+    businesses = supabase.table("receptionist_businesses").select("*").order("created_at", desc=True).limit(50).execute().data if (auth and supabase) else []
+    return templates.TemplateResponse(request=request, name="admin.html", context={"authenticated": auth, "key": key, "prospects": prospects or [], "businesses": businesses or []})
+
+@app.post("/api/admin/run-outreach")
+async def run_automated_outreach(payload: OutreachCampaignRequest):
+    if payload.admin_secret != ADMIN_SECRET:
+        raise HTTPException(status_code=403, detail="Unauthorized.")
+    res = await execute_outreach_batch(payload.category, payload.city, payload.limit)
+    return JSONResponse(content={"status": "completed", "pitched": res["pitched"]})
+
+@app.post("/api/admin/auto-reply-inbox")
+async def auto_reply_inbox(payload: AutoReplyRequest):
+    if payload.admin_secret != ADMIN_SECRET:
+        raise HTTPException(status_code=403, detail="Unauthorized.")
+    res = check_inbox_and_auto_reply()
+    return JSONResponse(content={"status": "checked", "replied": res["replied"]})
