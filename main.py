@@ -63,7 +63,7 @@ def send_email_sync(to_email: str, subject: str, body_html: str) -> bool:
     try:
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject
-        msg["From"] = f"Slick Studio AI <{SMTP_EMAIL}>"
+        msg["From"] = f"Thabang at Slick Studio AI <{SMTP_EMAIL}>"
         msg["To"] = to_email
         msg.attach(MIMEText(body_html, "html"))
         with smtplib.SMTP_SSL("https://gmail.com", 465) as server:
@@ -71,7 +71,7 @@ def send_email_sync(to_email: str, subject: str, body_html: str) -> bool:
             server.sendmail(SMTP_EMAIL, to_email, msg.as_string())
         return True
     except Exception as e:
-        print(f"SMTP error: {e}")
+        print(f"SMTP error to {to_email}: {e}")
         return False
 
 def notify_owner(title: str, details_html: str):
@@ -83,7 +83,7 @@ def notify_owner(title: str, details_html: str):
         f"<h2 style='margin-top:0;color:#047857;'>Slick Studio AI — Activity Update</h2>"
         f"<p style='font-size:12px;color:#64748b;'>{ts}</p><h3>{title}</h3>"
         f"<div style='font-size:14px;line-height:1.5;'>{details_html}</div>"
-        f"<hr/><p style='font-size:12px;'>Admin: <a href='{APP_BASE_URL}/admin?key={ADMIN_SECRET}'>{APP_BASE_URL}/admin</a></p></div>"
+        f"<hr/><p style='font-size:12px;'>Admin Panel: <a href='{APP_BASE_URL}/admin?key={ADMIN_SECRET}'>{APP_BASE_URL}/admin</a></p></div>"
     )
     send_email_sync(OWNER_REPORT_EMAIL, f"[AI Receptionist Report] {title}", html)
 
@@ -101,7 +101,7 @@ async def execute_outreach_batch(category: str, city: str, limit: int = 5) -> di
 
     extract_prompt = (
         f"Extract real South African businesses in {city} ({category}) with a valid public email from:\n{json.dumps(organic)}\n"
-        f'Return ONLY a JSON list of up to {limit} items: [{{"business_name":"...","contact_email":"...","website_url":"...","sample_services":"3 services with ZAR prices"}}]'
+        f'Return ONLY a JSON list of up to {limit} items: [{{"business_name":"...","contact_email":"...","website_url":"...","sample_services":"3 services with ZAR estimates"}}]'
     )
     ai_extract = gemini_client.models.generate_content(model="gemini-2.5-flash", contents=extract_prompt)
     found = json.loads(clean_json(ai_extract.text))
@@ -116,7 +116,6 @@ async def execute_outreach_batch(category: str, city: str, limit: int = 5) -> di
 
         slug = make_slug(biz["business_name"])
         demo_link = f"{APP_BASE_URL}/b/{slug}?demo=1"
-        act_link = f"{APP_BASE_URL}/?slug={slug}"
 
         supabase.table("receptionist_businesses").insert({
             "slug": slug,
@@ -131,13 +130,15 @@ async def execute_outreach_batch(category: str, city: str, limit: int = 5) -> di
             "subscription_status": "demo",
         }).execute()
 
-        subj = f"I built a 24/7 AI Receptionist demo for {biz['business_name']}"
+        # Personal, single-link email copy optimized for inbox placement + POPIA compliance
+        subj = f"Quick question about {biz['business_name']} bookings"
         body = (
-            f"<p>Hi {biz['business_name']} Team,</p>"
-            f"<p>I built a working <strong>24/7 AI Receptionist &amp; Booking Assistant</strong> for <strong>{biz['business_name']}</strong> in {city} so you never miss an inquiry after hours.</p>"
-            f"<p><strong>Test your live AI demo:</strong> <a href='{demo_link}'>{demo_link}</a></p>"
-            f"<p>Activate it for <strong>R100 first month</strong> (then R250/mo, cancel anytime): <a href='{act_link}'>{act_link}</a></p>"
-            f"<p>Reply to this email if you have questions!<br><strong>Slick Studio AI</strong></p>"
+            f"<p>Hi {biz['business_name']} team,</p>"
+            f"<p>I'm Thabang, a local developer based in Johannesburg. I put together a working 24/7 AI receptionist preview specifically for {biz['business_name']} so you can capture customer bookings and price questions automatically after hours.</p>"
+            f"<p>You can test how it chats with your customers here:<br><a href='{demo_link}'>{demo_link}</a></p>"
+            f"<p>Would you like me to customize it with your exact price list and WhatsApp number?</p>"
+            f"<p>Kind regards,<br>Thabang<br>Slick Studio AI — Johannesburg</p>"
+            f"<p style='font-size:11px;color:#64748b;margin-top:20px;'>Sent to your publicly listed business contact in accordance with POPIA. Reply STOP if you prefer not to receive updates.</p>"
         )
         sent = send_email_sync(email_addr, subj, body)
         supabase.table("outreach_prospects").insert({
@@ -152,6 +153,10 @@ async def execute_outreach_batch(category: str, city: str, limit: int = 5) -> di
             "last_contacted_at": datetime.now(timezone.utc).isoformat(),
         }).execute()
         pitched.append(f"<li><strong>{biz['business_name']}</strong> ({email_addr}) — <a href='{demo_link}'>Demo</a></li>")
+
+        # Pace outgoing emails by 25 seconds so Gmail treats them as natural human sends
+        if sent:
+            await asyncio.sleep(25)
 
     if pitched:
         notify_owner(f"Outreach Batch Sent: {len(pitched)} Businesses ({category} in {city})", f"<ul>{''.join(pitched)}</ul>")
@@ -184,25 +189,14 @@ def check_inbox_and_auto_reply() -> dict:
             else:
                 body_text = raw_msg.get_payload(decode=True).decode(errors="ignore")
 
+            # Respect POPIA opt-outs immediately
+            clean_reply_lower = body_text.strip().lower()
+            if any(word in clean_reply_lower for word in ["stop", "unsubscribe", "remove me", "not interested"]):
+                supabase.table("outreach_prospects").update({"outreach_status": "unsubscribed"}).eq("id", p["id"]).execute()
+                logs.append(f"<p><strong>{p['business_name']}</strong> ({sender}) opted out (\"STOP\"). Marked unsubscribed.</p>")
+                continue
+
             act_link = f"{APP_BASE_URL}/?slug={p['demo_slug']}"
-            prompt = f"You are Slick Studio AI sales assistant in South Africa. {p['business_name']} replied: '{body_text[:1000]}'. Pricing: R100 first month, then R250/mo via Paystack. Activation link: {act_link}. Write a short, warm HTML email reply."
-            ai_reply = gemini_client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-            send_email_sync(sender, f"Re: {subject}", ai_reply.text)
-            supabase.table("outreach_prospects").update({"outreach_status": "replied"}).eq("id", p["id"]).execute()
-            logs.append(f"<p><strong>{p['business_name']}</strong> ({sender})<br><em>Feedback:</em> \"{body_text[:250].strip()}\"<br><em>AI replied automatically.</em></p>")
-        mail.logout()
-    except Exception as e:
-        print(f"Inbox sync warning: {e}")
-
-    if logs:
-        notify_owner(f"Business Feedback & AI Auto-Replies ({len(logs)} Handled)", "".join(logs))
-    return {"replied": len(logs)}
-
-async def autopilot_worker():
-    idx = 0
-    targets = [t.strip() for t in AUTOPILOT_TARGETS.split(",") if "|" in t]
-    await asyncio.sleep(30)
-    while True:
-        try:
-            check_inbox_and_auto_reply()
-            if targets:
+            prompt = (
+                f"You are Thabang from Slick Studio AI in Johannesburg. {p['business_name']} replied to your email: '{body_text[:1000]}'. "
+                f"Offer: R100 for the first month, then R250/month via Paystack (cancel anytime). "
