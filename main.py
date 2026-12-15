@@ -1,195 +1,181 @@
-import os
-import re
-import json
-import asyncio
-import smtplib
-import imaplib
-import email as py_email
+import os, json, asyncio
 from contextlib import asynccontextmanager
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 from datetime import datetime, timedelta, timezone
 import httpx
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
-from dotenv import load_dotenv
-from supabase import create_client, Client
+from autopilot import (
+    supabase, gemini_client, make_slug, clean_json,
+    send_email_sync, notify_owner, execute_outreach_batch,
+    check_inbox_and_auto_reply, autopilot_worker, ADMIN_SECRET
+)
 
-load_dotenv()
-
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
-SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
 PAYSTACK_PUBLIC_KEY = os.getenv("PAYSTACK_PUBLIC_KEY", "").strip()
 PAYSTACK_PLAN_CODE = os.getenv("PAYSTACK_PLAN_CODE", "").strip()
-
-APP_BASE_URL = os.getenv("APP_BASE_URL", "https://onrender.com").rstrip("/")
-ADMIN_SECRET = os.getenv("ADMIN_SECRET", "Slick2026").strip()
-SMTP_EMAIL = os.getenv("SMTP_EMAIL", "").strip()
-SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD", "").strip()
-OWNER_REPORT_EMAIL = os.getenv("OWNER_REPORT_EMAIL", SMTP_EMAIL).strip()
-SERPER_API_KEY = os.getenv("SERPER_API_KEY", "").strip()
 AUTOPILOT_ENABLED = os.getenv("AUTOPILOT_ENABLED", "false").lower() == "true"
-AUTOPILOT_TARGETS = os.getenv("AUTOPILOT_TARGETS", "Plumbers|Johannesburg South,Hair Salons|Alberton").strip()
 
-supabase: Client | None = create_client(SUPABASE_URL, SUPABASE_KEY) if (SUPABASE_URL and SUPABASE_KEY) else None
-gemini_client = None
-if GEMINI_API_KEY:
-    try:
-        from google import genai
-        gemini_client = genai.Client(api_key=GEMINI_API_KEY)
-    except Exception as e:
-        print(f"Gemini init warning: {e}")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = asyncio.create_task(autopilot_worker()) if AUTOPILOT_ENABLED else None
+    yield
+    if task:
+        task.cancel()
 
-def make_slug(name: str) -> str:
-    clean = re.sub(r"[^a-zA-Z0-9\s-]", "", name.lower()).strip()
-    base = re.sub(r"[\s_-]+", "-", clean) or "business"
-    return f"{base}-{datetime.now(timezone.utc).strftime('%M%S')}"
+app = FastAPI(title="AI Receptionist SA", lifespan=lifespan)
+templates = Jinja2Templates(directory="templates")
 
-def clean_json(raw: str) -> str:
-    cleaned = re.sub(r"^```(?:json)?\s*", "", raw.strip(), flags=re.IGNORECASE)
-    return re.sub(r"\s*```$", "", cleaned).strip()
+class BusinessSignup(BaseModel):
+    business_name: str
+    category: str
+    city: str
+    owner_email: str
+    whatsapp_number: str
+    operating_hours: str
+    services_and_prices: str
+    access_pin: str
+    existing_slug: str | None = None
 
-def send_email_sync(to_email: str, subject: str, body_html: str) -> bool:
-    if not SMTP_EMAIL or not SMTP_APP_PASSWORD or not to_email:
-        print(f"[DRY RUN] To: {to_email} | {subject}")
-        return False
-    try:
-        msg = MIMEMultipart("alternative")
-        msg["Subject"] = subject
-        msg["From"] = f"Thabang at Slick Studio AI <{SMTP_EMAIL}>"
-        msg["To"] = to_email
-        msg.attach(MIMEText(body_html, "html"))
-        with smtplib.SMTP_SSL("https://gmail.com", 465) as server:
-            server.login(SMTP_EMAIL, SMTP_APP_PASSWORD)
-            server.sendmail(SMTP_EMAIL, to_email, msg.as_string())
-        return True
-    except Exception as e:
-        print(f"SMTP error to {to_email}: {e}")
-        return False
+class VerifySubscriptionRequest(BaseModel):
+    slug: str
+    reference: str
 
-def notify_owner(title: str, details_html: str):
-    if not OWNER_REPORT_EMAIL:
-        return
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    html = (
-        f"<div style='font-family:sans-serif;max-width:600px;border:1px solid #cbd5e1;border-radius:10px;padding:18px;'>"
-        f"<h2 style='margin-top:0;color:#047857;'>Slick Studio AI — Activity Update</h2>"
-        f"<p style='font-size:12px;color:#64748b;'>{ts}</p><h3>{title}</h3>"
-        f"<div style='font-size:14px;line-height:1.5;'>{details_html}</div>"
-        f"<hr/><p style='font-size:12px;'>Admin: <a href='{APP_BASE_URL}/admin?key={ADMIN_SECRET}'>{APP_BASE_URL}/admin</a></p></div>"
-    )
-    send_email_sync(OWNER_REPORT_EMAIL, f"[AI Receptionist Report] {title}", html)
+class ChatRequest(BaseModel):
+    slug: str
+    message: str
+    history: list[dict] = []
 
-async def execute_outreach_batch(category: str, city: str, limit: int = 5) -> dict:
-    if not supabase or not gemini_client or not SERPER_API_KEY:
-        return {"pitched": 0}
-    query = f'"{category}" "{city}" "@gmail.com" OR "@co.za" contact'
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        s_res = await client.post(
-            "https://serper.dev",
-            headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"},
-            json={"q": query, "gl": "za", "num": 15},
-        )
-        organic = s_res.json().get("organic", [])
+class UpdateBusinessRequest(BaseModel):
+    slug: str
+    access_pin: str
+    operating_hours: str
+    services_and_prices: str
+    whatsapp_number: str
 
-    extract_prompt = (
-        f"Extract real South African businesses in {city} ({category}) with a valid public email from:\n{json.dumps(organic)}\n"
-        f'Return ONLY a JSON list of up to {limit} items: [{{"business_name":"...","contact_email":"...","website_url":"...","sample_services":"3 services with ZAR estimates"}}]'
-    )
-    ai_extract = gemini_client.models.generate_content(model="gemini-2.5-flash", contents=extract_prompt)
-    found = json.loads(clean_json(ai_extract.text))
+class OutreachCampaignRequest(BaseModel):
+    admin_secret: str
+    category: str
+    city: str
+    limit: int = 5
 
-    pitched = []
-    for biz in found[:limit]:
-        email_addr = biz.get("contact_email", "").strip().lower()
-        if not email_addr or "@" not in email_addr:
-            continue
-        if supabase.table("outreach_prospects").select("id").eq("contact_email", email_addr).execute().data:
-            continue
+class AutoReplyRequest(BaseModel):
+    admin_secret: str
 
-        slug = make_slug(biz["business_name"])
-        demo_link = f"{APP_BASE_URL}/b/{slug}?demo=1"
+@app.get("/health")
+async def health_check():
+    return {"status": "ok", "autopilot": AUTOPILOT_ENABLED}
 
-        supabase.table("receptionist_businesses").insert({
-            "slug": slug,
-            "owner_email": email_addr,
-            "access_pin": "1234",
-            "business_name": biz["business_name"],
-            "category": category,
-            "city": city,
-            "whatsapp_number": "+27000000000",
-            "operating_hours": "Mon-Fri 08:00-17:00, Sat 08:00-13:00",
-            "services_and_prices": biz.get("sample_services", f"Standard {category} Service"),
-            "subscription_status": "demo",
-        }).execute()
+@app.get("/", response_class=HTMLResponse)
+async def landing(request: Request, slug: str = ""):
+    prefill = None
+    if supabase and slug:
+        res = supabase.table("receptionist_businesses").select("*").eq("slug", slug).execute()
+        if res.data:
+            prefill = res.data[0]
+    return templates.TemplateResponse(request=request, name="landing.html", context={"paystack_public_key": PAYSTACK_PUBLIC_KEY, "demo_mode": not bool(PAYSTACK_PUBLIC_KEY and supabase), "prefill": prefill})
 
-        subj = f"Quick question about {biz['business_name']} bookings"
-        body = (
-            f"<p>Hi {biz['business_name']} team,</p>"
-            f"<p>I'm Thabang, a local developer based in Johannesburg. I put together a working 24/7 AI receptionist preview for {biz['business_name']} so you can capture bookings and price questions automatically after hours.</p>"
-            f"<p>You can test how it chats with your customers here:<br><a href='{demo_link}'>{demo_link}</a></p>"
-            f"<p>Would you like me to customize it with your exact price list and WhatsApp number?</p>"
-            f"<p>Kind regards,<br>Thabang<br>Slick Studio AI — Johannesburg</p>"
-            f"<p style='font-size:11px;color:#64748b;margin-top:20px;'>Sent to your publicly listed business contact in accordance with POPIA. Reply STOP if you prefer not to receive updates.</p>"
-        )
-        sent = send_email_sync(email_addr, subj, body)
-        supabase.table("outreach_prospects").insert({
-            "business_name": biz["business_name"],
-            "category": category,
-            "city": city,
-            "contact_email": email_addr,
-            "website_url": biz.get("website_url", ""),
-            "demo_slug": slug,
-            "outreach_status": "sent" if sent else "queued_dry_run",
-            "last_email_subject": subj,
-            "last_contacted_at": datetime.now(timezone.utc).isoformat(),
-        }).execute()
-        pitched.append(f"<li><strong>{biz['business_name']}</strong> ({email_addr}) — <a href='{demo_link}'>Demo</a></li>")
-        if sent:
-            await asyncio.sleep(25)
+@app.post("/api/create-business")
+async def create_business(payload: BusinessSignup):
+    if not supabase:
+        raise HTTPException(status_code=500, detail="Supabase not configured.")
+    if payload.existing_slug:
+        supabase.table("receptionist_businesses").update({
+            "owner_email": payload.owner_email.strip(), "access_pin": payload.access_pin.strip(),
+            "business_name": payload.business_name.strip(), "category": payload.category.strip(),
+            "city": payload.city.strip(), "whatsapp_number": payload.whatsapp_number.strip(),
+            "operating_hours": payload.operating_hours.strip(), "services_and_prices": payload.services_and_prices.strip(),
+        }).eq("slug", payload.existing_slug).execute()
+        return JSONResponse(content={"status": "updated", "slug": payload.existing_slug, "email": payload.owner_email.strip()})
 
-    if pitched:
-        notify_owner(f"Outreach Batch Sent: {len(pitched)} Businesses ({category} in {city})", f"<ul>{''.join(pitched)}</ul>")
-    return {"pitched": len(pitched)}
+    slug = make_slug(payload.business_name)
+    record = {
+        "slug": slug, "owner_email": payload.owner_email.strip(), "access_pin": payload.access_pin.strip(),
+        "business_name": payload.business_name.strip(), "category": payload.category.strip(), "city": payload.city.strip(),
+        "whatsapp_number": payload.whatsapp_number.strip(), "operating_hours": payload.operating_hours.strip(),
+        "services_and_prices": payload.services_and_prices.strip(), "subscription_status": "pending",
+    }
+    res = supabase.table("receptionist_businesses").insert(record).execute()
+    if not res.data:
+        raise HTTPException(status_code=500, detail="Failed to save business.")
+    return JSONResponse(content={"status": "created", "slug": slug, "email": record["owner_email"]})
 
-def check_inbox_and_auto_reply() -> dict:
-    if not SMTP_EMAIL or not SMTP_APP_PASSWORD or not gemini_client or not supabase:
-        return {"replied": 0}
-    logs = []
-    try:
-        mail = imaplib.IMAP4_SSL("https://gmail.com")
-        mail.login(SMTP_EMAIL, SMTP_APP_PASSWORD)
-        mail.select("inbox")
-        _, search_data = mail.search(None, "UNSEEN")
-        for num in search_data[0].split():
-            _, data = mail.fetch(num, "(RFC822)")
-            raw_msg = py_email.message_from_bytes(data[0][1])
-            sender = py_email.utils.parseaddr(raw_msg["From"])[1].lower()
-            subject = raw_msg["Subject"] or "AI Receptionist Inquiry"
-            prospect = supabase.table("outreach_prospects").select("*").eq("contact_email", sender).execute()
-            if not prospect.data:
-                continue
-            p = prospect.data[0]
-            body_text = ""
-            if raw_msg.is_multipart():
-                for part in raw_msg.walk():
-                    if part.get_content_type() == "text/plain":
-                        body_text = part.get_payload(decode=True).decode(errors="ignore")
-                        break
-            else:
-                body_text = raw_msg.get_payload(decode=True).decode(errors="ignore")
+@app.post("/api/activate-subscription")
+async def activate_subscription(payload: VerifySubscriptionRequest):
+    if not supabase:
+        raise HTTPException(status_code=500, detail="Supabase not configured.")
+    if not PAYSTACK_SECRET_KEY or payload.reference.startswith("DEMO_"):
+        supabase.table("receptionist_businesses").update({"subscription_status": "active", "paystack_reference": payload.reference}).eq("slug", payload.slug).execute()
+        notify_owner("New Business Activated (Demo)", f"<p>Slug: <strong>{payload.slug}</strong></p>")
+        return JSONResponse(content={"status": "active", "slug": payload.slug})
 
-            if any(w in body_text.strip().lower() for w in ["stop", "unsubscribe", "remove me", "not interested"]):
-                supabase.table("outreach_prospects").update({"outreach_status": "unsubscribed"}).eq("id", p["id"]).execute()
-                logs.append(f"<p><strong>{p['business_name']}</strong> ({sender}) opted out. Marked unsubscribed.</p>")
-                continue
+    headers = {"Authorization": f"Bearer {PAYSTACK_SECRET_KEY}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        res = await client.get(f"https://paystack.co{payload.reference}", headers=headers)
+        result = res.json()
 
-            act_link = f"{APP_BASE_URL}/?slug={p['demo_slug']}"
-            prompt = f"You are Thabang from Slick Studio AI in Johannesburg. {p['business_name']} replied: '{body_text[:1000]}'. Offer: R100 first month, then R250/mo via Paystack. Activation link: {act_link}. Write a warm HTML email reply."
-            ai_reply = gemini_client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-            send_email_sync(sender, f"Re: {subject}", ai_reply.text)
-            supabase.table("outreach_prospects").update({"outreach_status": "replied"}).eq("id", p["id"]).execute()
+    if res.status_code != 200 or not result.get("status"):
+        raise HTTPException(status_code=400, detail="Could not verify R100 payment.")
+    tx = result.get("data", {})
+    if tx.get("status") != "success" or tx.get("amount", 0) < 10000:
+        raise HTTPException(status_code=400, detail="Payment incomplete or below R100.")
+
+    cust_code = tx.get("customer", {}).get("customer_code")
+    auth_code = tx.get("authorization", {}).get("authorization_code")
+    if PAYSTACK_PLAN_CODE and cust_code and auth_code:
+        start_next = (datetime.now(timezone.utc) + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                await client.post("https://paystack.co", json={"customer": cust_code, "plan": PAYSTACK_PLAN_CODE, "authorization": auth_code, "start_date": start_next}, headers=headers)
+        except Exception as e:
+            print(f"Subscription warning: {e}")
+
+    supabase.table("receptionist_businesses").update({"subscription_status": "active", "paystack_reference": payload.reference}).eq("slug", payload.slug).execute()
+    notify_owner("NEW PAYING SUBSCRIBER! (R100 Paid -> R250/mo Scheduled)", f"<p>Slug: <strong>{payload.slug}</strong><br>Ref: {payload.reference}</p>")
+    return JSONResponse(content={"status": "active", "slug": payload.slug})
+
+@app.get("/b/{slug}", response_class=HTMLResponse)
+async def public_receptionist(request: Request, slug: str, demo: int = 0):
+    if not supabase:
+        raise HTTPException(status_code=500, detail="Database not connected.")
+    res = supabase.table("receptionist_businesses").select("*").eq("slug", slug).execute()
+    if not res.data:
+        raise HTTPException(status_code=404, detail="Business receptionist not found.")
+    return templates.TemplateResponse(request=request, name="receptionist.html", context={"biz": res.data[0], "is_demo": bool(demo)})
+
+@app.post("/api/chat")
+async def chat_with_receptionist(payload: ChatRequest):
+    if not supabase:
+        raise HTTPException(status_code=500, detail="Database not connected.")
+    res = supabase.table("receptionist_businesses").select("*").eq("slug", payload.slug).execute()
+    if not res.data:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    biz = res.data[0]
+    if biz.get("subscription_status") not in ("active", "demo"):
+        return JSONResponse(content={"reply": f"Hi! {biz['business_name']}'s receptionist is awaiting activation. WhatsApp: {biz['whatsapp_number']}", "lead_captured": False})
+
+    sys_prompt = f"You are the 24/7 AI Receptionist for {biz['business_name']} ({biz['category']}) in {biz['city']}. Hours: {biz['operating_hours']}. Services & Prices:\n{biz['services_and_prices']}\nAnswer accurately using ONLY the info above. Collect Name, Phone, Service, and Preferred Time. When all 4 are collected, set \"lead_captured\": true. Return ONLY valid JSON: {{\"reply\":\"...\",\"lead_captured\":false,\"lead\":{{\"customer_name\":\"\",\"customer_phone\":\"\",\"service_requested\":\"\",\"preferred_time\":\"\"}}}}"
+    conv = "\n".join([f"{m['role'].upper()}: {m['text']}" for m in payload.history[-6:]])
+    reply_text = f"Hi! Welcome to {biz['business_name']}. Share your name, phone number, service needed, and preferred time to book."
+    lead_captured = False
+
+    if gemini_client:
+        try:
+            ai_res = gemini_client.models.generate_content(model="gemini-2.5-flash", contents=f"{sys_prompt}\n\n{conv}\nCUSTOMER: {payload.message}")
+            parsed = json.loads(clean_json(ai_res.text))
+            reply_text = parsed.get("reply", reply_text)
+            ld = parsed.get("lead", {})
+            if parsed.get("lead_captured") and ld.get("customer_name") and ld.get("customer_phone"):
+                supabase.table("receptionist_leads").insert({"business_slug": payload.slug, "customer_name": ld["customer_name"], "customer_phone": ld["customer_phone"], "service_requested": ld.get("service_requested", "General Inquiry"), "preferred_time": ld.get("preferred_time", "ASAP")}).execute()
+                lead_captured = True
+                summary = f"<p><strong>Business:</strong> {biz['business_name']}<br><strong>Customer:</strong> {ld['customer_name']} ({ld['customer_phone']})<br><strong>Service:</strong> {ld.get('service_requested','General')}<br><strong>Time:</strong> {ld.get('preferred_time','ASAP')}</p>"
+                send_email_sync(biz["owner_email"], f"New Booking Lead: {ld['customer_name']}", summary)
+                notify_owner(f"Customer Lead Captured for {biz['business_name']}", summary)
+        except Exception as e:
+            print(f"AI chat error: {e}")
+    return JSONResponse(content={"reply": reply_text, "lead_captured": lead_captured})
+
+@app.get("/dashboard/{slug}", response_class=HTMLResponse)
+async def owner_dashboard(request: Request, slug: str, pin: str = ""):
+    if not supabase:
