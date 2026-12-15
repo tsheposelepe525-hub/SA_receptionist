@@ -1,1 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Receptionist SA | 24/7 Automated Booking & Lead Capture</title>
+  <script>
+    const ps = document.createElement("script");
+    ps.src = "https:/" + "/js.paystack.co/v1/inline.js";
+    document.head.appendChild(ps);
+  </script>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; }
+    header { background: #1e293b; border-bottom: 1px solid #334155; padding: 18px 24px; }
+    .container { max-width: 820px; margin: 28px auto; padding: 0 16px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 24px; margin-bottom: 20px; }
+    label { display: block; font-size: 13px; font-weight: 600; color: #cbd5e1; margin-bottom: 4px; }
+    input, textarea, select { width: 100%; box-sizing: border-box; background: #0f172a; color: #fff; border: 1px solid #475569; border-radius: 8px; padding: 10px 12px; font-size: 15px; margin-bottom: 14px; }
+    button { background: #10b981; color: #064e3b; font-weight: 800; font-size: 16px; border: none; border-radius: 10px; padding: 14px 20px; width: 100%; cursor: pointer; }
+    button:hover { background: #34d399; }
+    .badge { background: #065f46; color: #6ee7b7; padding: 4px 12px; border-radius: 99px; font-size: 12px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <header>
+    <div style="max-width:820px; margin:0 auto; display:flex; justify-content:space-between; align-items:center;">
+      <div>
+        <h1 style="margin:0; font-size:20px; color:#34d399;">AI Receptionist SA</h1>
+        <p style="margin:2px 0 0 0; font-size:12px; color:#94a3b8;">By Slick Studio AI • Never lose an after-hours customer again</p>
+      </div>
+      <span class="badge">{{ "DEMO MODE" if demo_mode else "LIVE SA" }}</span>
+    </div>
+  </header>
+
+  <div class="container">
+    <div class="card" style="text-align:center;">
+      <span class="badge">LAUNCH SPECIAL • SOUTH AFRICA</span>
+      <h2 style="font-size:28px; margin:12px 0 8px 0;">Your Own 24/7 AI Receptionist & Booking Link</h2>
+      <p style="color:#cbd5e1; font-size:15px; max-width:620px; margin:0 auto 14px auto;">
+        Answers your customers' price &amp; hours questions instantly, captures their WhatsApp numbers, and books appointments while you work or sleep.
+      </p>
+      <div style="background:#0f172a; border:1px solid #10b981; border-radius:10px; padding:12px; display:inline-block;">
+        <strong style="color:#34d399; font-size:18px;">R100 for your first month</strong>
+        <span style="color:#94a3b8; font-size:14px;"> &bull; Then R250/month automatically (Cancel anytime)</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0; color:#34d399;">
+        {{ "Claim & Activate Your Pre-Built Receptionist" if prefill else "Launch Your Business Receptionist in 60 Seconds" }}
+      </h3>
+      <form id="setupForm">
+        <input type="hidden" id="existingSlug" value="{{ prefill.slug if prefill else '' }}" />
+
+        <label>Business Name</label>
+        <input type="text" id="businessName" required value="{{ prefill.business_name if prefill else '' }}" placeholder="e.g. Joburg South Plumbing & Leak Detection" />
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+          <div>
+            <label>Business Category</label>
+            <input type="text" id="category" required value="{{ prefill.category if prefill else '' }}" placeholder="e.g. Plumber, Hair Salon, Mechanic" />
+          </div>
+          <div>
+            <label>City / Suburb</label>
+            <input type="text" id="city" required value="{{ prefill.city if prefill else '' }}" placeholder="e.g. Johannesburg South, Alberton" />
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+          <div>
+            <label>Owner Email (for receipts &amp; alerts)</label>
+            <input type="email" id="ownerEmail" required value="{{ prefill.owner_email if prefill else '' }}" placeholder="owner@yourbusiness.co.za" />
+          </div>
+          <div>
+            <label>Business WhatsApp Number</label>
+            <input type="text" id="whatsappNumber" required value="{{ prefill.whatsapp_number if prefill and prefill.whatsapp_number != '+27000000000' else '' }}" placeholder="e.g. 072 123 4567" />
+          </div>
+        </div>
+
+        <label>Operating Hours</label>
+        <input type="text" id="operatingHours" required value="{{ prefill.operating_hours if prefill else 'Mon–Fri 08:00–17:00, Sat 08:00–13:00' }}" />
+
+        <label>Your Services &amp; Prices (The AI uses this to answer customers)</label>
+        <textarea id="servicesAndPrices" rows="4" required placeholder="e.g.&#10;- Call-out & Leak Inspection: R350&#10;- Burst Pipe Repair: From R650&#10;- Geyser Element Replacement: R950">{{ prefill.services_and_prices if prefill else '' }}</textarea>
+
+        <label>Create a 4-Digit Owner Dashboard PIN (to view your leads later)</label>
+        <input type="text" id="accessPin" maxlength="6" required placeholder="e.g. 4589" />
+
+        <button type="submit" id="submitBtn">Activate Now — R100 First Month</button>
+        <p id="statusMsg" style="color:#f87171; font-size:14px; text-align:center; margin-top:10px;"></p>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    const PAYSTACK_KEY = "{{ paystack_public_key }}";
+    const IS_DEMO = {{ "true" if demo_mode else "false" }};
+
+    document.getElementById("setupForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("submitBtn");
+      const status = document.getElementById("statusMsg");
+      btn.disabled = true;
+      btn.textContent = "Preparing your AI Receptionist...";
+      status.textContent = "";
+
+      const payload = {
+        existing_slug: document.getElementById("existingSlug").value || null,
+        business_name: document.getElementById("businessName").value,
+        category: document.getElementById("category").value,
+        city: document.getElementById("city").value,
+        owner_email: document.getElementById("ownerEmail").value,
+        whatsapp_number: document.getElementById("whatsappNumber").value,
+        operating_hours: document.getElementById("operatingHours").value,
+        services_and_prices: document.getElementById("servicesAndPrices").value,
+        access_pin: document.getElementById("accessPin").value,
+      };
+
+      try {
+        const res = await fetch("/api/create-business", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Setup failed");
+
+        const slug = data.slug;
+        const pin = payload.access_pin;
+
+        if (IS_DEMO || !PAYSTACK_KEY) {
+          await activateAndRedirect(slug, "DEMO_" + Date.now(), pin);
+          return;
+        }
+
+        const handler = PaystackPop.setup({
+          key: PAYSTACK_KEY,
+          email: payload.owner_email,
+          amount: 10000,
+          currency: "ZAR",
+          ref: "AIREC_" + slug + "_" + Date.now(),
+          callback: function(response) {
+            activateAndRedirect(slug, response.reference, pin);
+          },
+          onClose: function() {
+            btn.disabled = false;
+            btn.textContent = "Activate Now — R100 First Month";
+            status.textContent = "Payment window closed. Click Activate when ready.";
+          }
+        });
+        handler.openIframe();
+      } catch (err) {
+        status.textContent = err.message;
+        btn.disabled = false;
+        btn.textContent = "Activate Now — R100 First Month";
+      }
+    });
+
+    async function activateAndRedirect(slug, reference, pin) {
+      const res = await fetch("/api/activate-subscription", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug, reference }),
+      });
+      if (res.ok) {
+        window.location.href = `/dashboard/${slug}?pin=${encodeURIComponent(pin)}`;
+      } else {
+        document.getElementById("statusMsg").textContent = "Payment received, verifying activation... refresh shortly.";
+      }
+    }
+  </script>
+</body>
+</html>
 
