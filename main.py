@@ -33,10 +33,7 @@ SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD", "").strip()
 OWNER_REPORT_EMAIL = os.getenv("OWNER_REPORT_EMAIL", SMTP_EMAIL).strip()
 SERPER_API_KEY = os.getenv("SERPER_API_KEY", "").strip()
 AUTOPILOT_ENABLED = os.getenv("AUTOPILOT_ENABLED", "false").lower() == "true"
-AUTOPILOT_TARGETS = os.getenv(
-    "AUTOPILOT_TARGETS",
-    "Plumbers|Johannesburg South,Hair Salons|Alberton,Driving Schools|Soweto,Mechanics|Pretoria"
-).strip()
+AUTOPILOT_TARGETS = os.getenv("AUTOPILOT_TARGETS", "Plumbers|Johannesburg South,Hair Salons|Alberton").strip()
 
 supabase: Client | None = create_client(SUPABASE_URL, SUPABASE_KEY) if (SUPABASE_URL and SUPABASE_KEY) else None
 gemini_client = None
@@ -192,10 +189,7 @@ def check_inbox_and_auto_reply() -> dict:
                 continue
 
             act_link = f"{APP_BASE_URL}/?slug={p['demo_slug']}"
-            prompt = (
-                f"You are Thabang from Slick Studio AI in Johannesburg. {p['business_name']} replied: '{body_text[:1000]}'. "
-                f"Offer: R100 first month, then R250/mo via Paystack (cancel anytime). Activation link: {act_link}. "
-                "Write a warm, natural HTML email reply answering their question and sharing their activation link."
-            )
+            prompt = f"You are Thabang from Slick Studio AI in Johannesburg. {p['business_name']} replied: '{body_text[:1000]}'. Offer: R100 first month, then R250/mo via Paystack. Activation link: {act_link}. Write a warm HTML email reply."
             ai_reply = gemini_client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
             send_email_sync(sender, f"Re: {subject}", ai_reply.text)
+            supabase.table("outreach_prospects").update({"outreach_status": "replied"}).eq("id", p["id"]).execute()
