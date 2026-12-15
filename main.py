@@ -83,7 +83,7 @@ def notify_owner(title: str, details_html: str):
         f"<h2 style='margin-top:0;color:#047857;'>Slick Studio AI — Activity Update</h2>"
         f"<p style='font-size:12px;color:#64748b;'>{ts}</p><h3>{title}</h3>"
         f"<div style='font-size:14px;line-height:1.5;'>{details_html}</div>"
-        f"<hr/><p style='font-size:12px;'>Admin Panel: <a href='{APP_BASE_URL}/admin?key={ADMIN_SECRET}'>{APP_BASE_URL}/admin</a></p></div>"
+        f"<hr/><p style='font-size:12px;'>Admin: <a href='{APP_BASE_URL}/admin?key={ADMIN_SECRET}'>{APP_BASE_URL}/admin</a></p></div>"
     )
     send_email_sync(OWNER_REPORT_EMAIL, f"[AI Receptionist Report] {title}", html)
 
@@ -130,11 +130,10 @@ async def execute_outreach_batch(category: str, city: str, limit: int = 5) -> di
             "subscription_status": "demo",
         }).execute()
 
-        # Personal, single-link email copy optimized for inbox placement + POPIA compliance
         subj = f"Quick question about {biz['business_name']} bookings"
         body = (
             f"<p>Hi {biz['business_name']} team,</p>"
-            f"<p>I'm Thabang, a local developer based in Johannesburg. I put together a working 24/7 AI receptionist preview specifically for {biz['business_name']} so you can capture customer bookings and price questions automatically after hours.</p>"
+            f"<p>I'm Thabang, a local developer based in Johannesburg. I put together a working 24/7 AI receptionist preview for {biz['business_name']} so you can capture bookings and price questions automatically after hours.</p>"
             f"<p>You can test how it chats with your customers here:<br><a href='{demo_link}'>{demo_link}</a></p>"
             f"<p>Would you like me to customize it with your exact price list and WhatsApp number?</p>"
             f"<p>Kind regards,<br>Thabang<br>Slick Studio AI — Johannesburg</p>"
@@ -153,8 +152,6 @@ async def execute_outreach_batch(category: str, city: str, limit: int = 5) -> di
             "last_contacted_at": datetime.now(timezone.utc).isoformat(),
         }).execute()
         pitched.append(f"<li><strong>{biz['business_name']}</strong> ({email_addr}) — <a href='{demo_link}'>Demo</a></li>")
-
-        # Pace outgoing emails by 25 seconds so Gmail treats them as natural human sends
         if sent:
             await asyncio.sleep(25)
 
@@ -189,14 +186,16 @@ def check_inbox_and_auto_reply() -> dict:
             else:
                 body_text = raw_msg.get_payload(decode=True).decode(errors="ignore")
 
-            # Respect POPIA opt-outs immediately
-            clean_reply_lower = body_text.strip().lower()
-            if any(word in clean_reply_lower for word in ["stop", "unsubscribe", "remove me", "not interested"]):
+            if any(w in body_text.strip().lower() for w in ["stop", "unsubscribe", "remove me", "not interested"]):
                 supabase.table("outreach_prospects").update({"outreach_status": "unsubscribed"}).eq("id", p["id"]).execute()
-                logs.append(f"<p><strong>{p['business_name']}</strong> ({sender}) opted out (\"STOP\"). Marked unsubscribed.</p>")
+                logs.append(f"<p><strong>{p['business_name']}</strong> ({sender}) opted out. Marked unsubscribed.</p>")
                 continue
 
             act_link = f"{APP_BASE_URL}/?slug={p['demo_slug']}"
             prompt = (
-                f"You are Thabang from Slick Studio AI in Johannesburg. {p['business_name']} replied to your email: '{body_text[:1000]}'. "
-                f"Offer: R100 for the first month, then R250/month via Paystack (cancel anytime). "
+                f"You are Thabang from Slick Studio AI in Johannesburg. {p['business_name']} replied: '{body_text[:1000]}'. "
+                f"Offer: R100 first month, then R250/mo via Paystack (cancel anytime). Activation link: {act_link}. "
+                "Write a warm, natural HTML email reply answering their question and sharing their activation link."
+            )
+            ai_reply = gemini_client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+            send_email_sync(sender, f"Re: {subject}", ai_reply.text)
