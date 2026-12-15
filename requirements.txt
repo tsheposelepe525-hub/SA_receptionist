@@ -1,1 +1,9 @@
+fastapi
+uvicorn
+jinja2
+python-dotenv
+httpx
+pydantic
+google-genai
+supabase
 
